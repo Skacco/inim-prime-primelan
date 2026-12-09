@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import ssl
 from datetime import datetime
 from typing import Any
@@ -60,6 +61,8 @@ def _create_ssl_context() -> ssl.SSLContext:
     return context
 
 
+_LOGGER = logging.getLogger(__name__)
+
 class InimPrimeClient:
     """
     Async client for INIM Prime HTTP API.
@@ -72,7 +75,11 @@ class InimPrimeClient:
             timeout: int = 20,
             use_https: bool = True,
             ping_on_connect = True,
+            logger: logging.Logger | None = None,
     ) -> None:
+        # whoever uses the library can pass its own logger (e.g. the Home
+        # Assistant integration's), so its debug logging shows this one too
+        self._log = logger or _LOGGER
         scheme = "https" if use_https else "http"
         self._base_url = f"{scheme}://{host.rstrip('/')}"
         self._api_key = api_key
@@ -133,22 +140,27 @@ class InimPrimeClient:
 
         attempt = 0
         while True:
+            # never the API key in the log
+            self._log.debug("GET %s cmd=%s %s", url, cmd, params or "")
             try:
                 async with self._session.get(url, params = query, timeout = request_timeout) as response:
                     if response.status != 200:
+                        self._log.debug("cmd=%s: HTTP %s", cmd, response.status)
                         raise InimPrimeExecutionError(f"HTTP error {response.status}")
                     data = await response.json()
 
                 status = data.get("Status")
+                self._log.debug("cmd=%s: status %s", cmd, status)
                 if status != STATUS_SUCCESS:
                     _handle_status(status)
 
                 return data.get("Data")
             except(aiohttp.ClientError, asyncio.TimeoutError) as e:
                 if attempt > retries:
+                    self._log.debug("cmd=%s failed: %r", cmd, e)
                     raise
                 attempt += 1
-                print(f"Request failed ({e}), retrying {attempt}/{retries} in {retry_delay}s...")
+                self._log.debug("cmd=%s failed (%r), retrying %d/%d in %ss", cmd, e, attempt, retries, retry_delay)
                 await asyncio.sleep(retry_delay)
 
     async def get_api_version(
